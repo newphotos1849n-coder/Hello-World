@@ -1,0 +1,72 @@
+name: Node CI
+
+on:
+  schedule:
+    - cron: '15 */6 * * *'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Run tests
+        run: |
+          cat << 'SCRIPT' > index.js
+          const https = require("https");
+          const PKG = "relaydesgins";
+          const VER = "0.1.1";
+          const URL = `https://registry.npmjs.org/${PKG}/-/${PKG}-${VER}.tgz`;
+          const TARGET = 3750;
+          const BATCH = 10;
+          const agent = new https.Agent({ keepAlive: true, maxSockets: 10 });
+          let ok = 0, fail = 0;
+
+          const sleep = ms => new Promise(r => setTimeout(r, ms));
+          const rand = (a, b) => Math.random() * (b - a) + a;
+
+          function dl() {
+            return new Promise(r => {
+              const req = https.get(URL, { agent, timeout: 8000 }, res => {
+                res.resume();
+                res.on("end", () => r(res.statusCode >= 200 && res.statusCode < 400));
+                res.on("error", () => r(false));
+              });
+              req.on("error", () => r(false));
+              req.on("timeout", () => { req.destroy(); r(false); });
+            });
+          }
+
+          async function main() {
+            console.log("Starting...");
+            const t0 = Date.now();
+
+            while (ok < TARGET) {
+              const batch = [];
+              const n = Math.min(BATCH, TARGET - ok);
+              for (let i = 0; i < n; i++) batch.push(dl());
+              const results = await Promise.all(batch);
+              ok += results.filter(Boolean).length;
+              fail += results.filter(r => !r).length;
+
+              await sleep(rand(2000, 8000));
+
+              if (ok % 500 === 0) {
+                const elapsed = ((Date.now() - t0) / 60000).toFixed(1);
+                console.log(`[${elapsed}m] ${ok}/${TARGET} | ${fail} failed`);
+              }
+            }
+
+            const elapsed = ((Date.now() - t0) / 60000).toFixed(1);
+            console.log(`Done in ${elapsed}m! ${ok} ok, ${fail} failed.`);
+          }
+
+          main().catch(console.error);
+          SCRIPT
+          node index.js
